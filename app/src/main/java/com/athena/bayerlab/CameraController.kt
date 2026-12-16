@@ -227,18 +227,44 @@ fun saveJpeg(ctx: Context, bytes: ByteArray): Uri? = saveImage(ctx, bytes, Captu
 
 data class CameraOption(val id: String, val label: String, val front: Boolean)
 
+private data class LensInfo(val id: String, val front: Boolean, val strength: Float?)
+
+private fun formatZoom(zoom: Float, snapHalf: Boolean): String {
+    val v = if (snapHalf) Math.round(zoom * 2f) / 2f else Math.round(zoom * 10f) / 10f
+    return if (Math.abs(v - v.toInt()) < 0.05f) "${v.toInt()}x"
+    else String.format(Locale.US, "%.1fx", v)
+}
+
 fun cameraOptions(ctx: Context): List<CameraOption> = runCatching {
     val mgr = ctx.getSystemService(CameraManager::class.java)
     val rows = mgr.cameraIdList.map { id ->
         val ch = mgr.getCameraCharacteristics(id)
         val front = ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        Pair(id, front)
+        val focal = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        val sensorWidth = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width
+        val strength = if (focal != null && focal > 0f && sensorWidth != null && sensorWidth > 0f) {
+            focal / sensorWidth
+        } else null
+        LensInfo(id, front, strength)
     }
-    val rear = rows.filter { !it.second }
-    val frontList = rows.filter { it.second }
-    rear.mapIndexed { i, r -> CameraOption(r.first, "Rear ${i + 1}", false) } +
-        frontList.mapIndexed { i, r -> CameraOption(r.first, "Front ${i + 1}", true) }
-}.getOrDefault(listOf(CameraOption("0", "Rear 1", false)))
+    val rear = rows.filter { !it.front }
+    val frontList = rows.filter { it.front }
+    val reference = (rear.firstOrNull { it.id == "0" } ?: rear.firstOrNull())?.strength
+    fun zoom(info: LensInfo): Float? {
+        val s = info.strength ?: return null
+        val ref = reference ?: return null
+        if (ref <= 0f) return null
+        return s / ref
+    }
+    rear.mapIndexed { i, r ->
+        val z = zoom(r)
+        CameraOption(r.id, if (z != null) formatZoom(z, snapHalf = true) else "Rear ${i + 1}", false)
+    } + frontList.mapIndexed { i, f ->
+        val z = zoom(f)
+        val label = if (z == null || frontList.size == 1) "Front" else "Front ${formatZoom(z, snapHalf = false)}"
+        CameraOption(f.id, label, true)
+    }
+}.getOrDefault(listOf(CameraOption("0", "1x", false)))
 
 fun decodeThumb(ctx: Context, uri: Uri): ImageBitmap? = runCatching {
     val src = ImageDecoder.createSource(ctx.contentResolver, uri)
