@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Size
 import android.view.Surface
@@ -37,12 +38,16 @@ class CameraController(
     private val mgr = ctx.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("bayerlab-cam").also { it.start() }
     private val handler = Handler(thread.looper)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var surface: Surface? = null
     private var previewBuilder: CaptureRequest.Builder? = null
     private var closed = false
+    private var opening = false
+    private var openToken = 0
+    private var openAttempts = 0
     private var cameraId = "0"
     private var captureFormat: CaptureFormat = CaptureFormat.JPG
     private var jpegRotation = 90
@@ -72,9 +77,11 @@ class CameraController(
 
     fun updateZoom(ratio: Float) {
         zoom = ratio
-        val b = previewBuilder ?: return
-        applyZoom(b)
-        runCatching { session?.setRepeatingRequest(b.build(), null, handler) }
+        handler.post {
+            val b = previewBuilder ?: return@post
+            applyZoom(b)
+            runCatching { session?.setRepeatingRequest(b.build(), null, handler) }
+        }
     }
 
     fun previewSize(id: String = cameraId): Size = runCatching {
@@ -97,7 +104,10 @@ class CameraController(
     }.getOrDefault(Size(1280, 720))
 
     fun start(tv: TextureView, id: String, outputFormat: Int = ImageFormat.JPEG) {
-        if (closed || device != null) return
+        if (closed || device != null || opening) return
+        opening = true
+        openAttempts = 0
+        val token = ++openToken
         cameraId = id
         val ch = mgr.getCameraCharacteristics(id)
         rotation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
@@ -141,15 +151,20 @@ class CameraController(
             } finally {
                 img.close()
             }
-            handler.post { onPhoto(bmp, uri, err) }
+            mainHandler.post { onPhoto(bmp, uri, err) }
         }, handler)
 
+        lateinit var attempt: () -> Unit
         val cb = object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
-                if (closed) {
+                if (closed || token != openToken) {
                     cam.close()
+                    opening = false
+                    if (closed) thread.quitSafely()
                     return
                 }
+                opening = false
+                openAttempts = 0
                 device = cam
                 try {
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -175,9 +190,44 @@ class CameraController(
             }
 
             override fun onDisconnected(cam: CameraDevice) = close()
-            override fun onError(cam: CameraDevice, error: Int) = cam.close()
+            override fun onError(cam: CameraDevice, error: Int) {
+                cam.close()
+                if (closed || token != openToken) {
+                    opening = false
+                    if (closed) thread.quitSafely()
+                    return
+                }
+                if (openAttempts < 3) {
+                    openAttempts++
+                    handler.postDelayed(
+                        { if (!closed && device == null && token == openToken) attempt() },
+                        300L
+                    )
+                } else {
+                    opening = false
+                }
+            }
         }
-        runCatching { mgr.openCamera(id, cb, handler) }
+        attempt = {
+            if (closed || token != openToken) {
+                opening = false
+                if (closed) thread.quitSafely()
+            } else {
+                val result = runCatching { mgr.openCamera(id, cb, handler) }
+                if (result.isFailure) {
+                    if (openAttempts < 3) {
+                        openAttempts++
+                        handler.postDelayed(
+                            { if (!closed && device == null && token == openToken) attempt() },
+                            300L
+                        )
+                    } else {
+                        opening = false
+                    }
+                }
+            }
+        }
+        attempt()
     }
 
     fun takePhoto(format: CaptureFormat = CaptureFormat.JPG) {
@@ -209,6 +259,7 @@ class CameraController(
     fun close() {
         if (closed) return
         closed = true
+        openToken++
         runCatching { session?.close() }
         session = null
         runCatching { device?.close() }
@@ -218,7 +269,7 @@ class CameraController(
         runCatching { surface?.release() }
         surface = null
         previewBuilder = null
-        thread.quitSafely()
+        if (!opening) thread.quitSafely()
     }
 }
 

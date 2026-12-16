@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,6 +105,8 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     val currentFront = cameras.firstOrNull { it.id == cameraId }?.front ?: false
     val visibleCameras = cameras.filter { it.front == currentFront }
     var format by remember { mutableStateOf(CaptureFormat.DNG) }
+    val currentFormat by rememberUpdatedState(format)
+    val outFmt = if (format == CaptureFormat.HEIC) ImageFormat.HEIC else ImageFormat.JPEG
     var formatMenu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -178,15 +181,14 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
             var bufW by remember { mutableIntStateOf(1920) }
             var bufH by remember { mutableIntStateOf(1080) }
 
-            DisposableEffect(cameraId, restart, format) {
+            DisposableEffect(cameraId, restart, outFmt) {
                 previewReady = false
-                val outFmt = if (format == CaptureFormat.HEIC) ImageFormat.HEIC else ImageFormat.JPEG
                 val c = CameraController(ctx) { bmp, uri, err ->
                     busy = false
                     if (bmp != null) thumb = bmp
                     if (uri != null) {
                         lastUri = uri
-                        status = "Saved ${format.label} to Pictures/BayerLab"
+                        status = "Saved ${currentFormat.label} to Pictures/BayerLab"
                     }
                     if (err != null) status = err
                 }
@@ -234,6 +236,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 onDispose {
                     lifecycleOwner.lifecycle.removeObserver(obs)
                     texture.removeOnLayoutChangeListener(layout)
+                    texture.surfaceTextureListener = null
                     c.close()
                     if (controller === c) controller = null
                 }
