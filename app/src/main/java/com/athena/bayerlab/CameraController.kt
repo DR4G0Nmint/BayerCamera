@@ -77,12 +77,21 @@ class CameraController(
         runCatching { session?.setRepeatingRequest(b.build(), null, handler) }
     }
 
-    fun previewSize(): Size = runCatching {
-        val ch = mgr.getCameraCharacteristics(cameraId)
-        val sizes = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
-        sizes.filter { it.width <= 1920 && it.height <= 1080 }
-            .maxByOrNull { it.width.toLong() * it.height }
+    fun previewSize(id: String = cameraId): Size = runCatching {
+        val ch = mgr.getCameraCharacteristics(id)
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
+        val capture = map?.getOutputSizes(ImageFormat.JPEG)
+            ?.maxByOrNull { it.width.toLong() * it.height }
+        val targetAspect = capture?.let { it.width.toFloat() / it.height }
+        val sameAspect = if (targetAspect != null) {
+            sizes.filter { Math.abs(it.width.toFloat() / it.height - targetAspect) < 0.01f }
+        } else emptyList()
+        val pool = (if (sameAspect.isNotEmpty()) sameAspect else sizes.toList())
+            .filter { it.width <= 1920 && it.height <= 1080 }
+        pool.maxByOrNull { it.width.toLong() * it.height }
+            ?: sizes.filter { it.width <= 1920 && it.height <= 1080 }
+                .maxByOrNull { it.width.toLong() * it.height }
             ?: sizes.minByOrNull { it.width.toLong() * it.height }
             ?: Size(1280, 720)
     }.getOrDefault(Size(1280, 720))
@@ -224,7 +233,7 @@ fun pickCameraId(ctx: Context, front: Boolean): String = runCatching {
 
 /**
  * The camera layer already turns the buffer to the natural portrait direction.
- * Only scale it to fill the view without stretch, and mirror the front camera.
+ * Fill the view while keeping the image aspect ratio, and mirror the front camera.
  */
 fun applyTransform(tv: TextureView, bufW: Int, bufH: Int, rotation: Int, mirror: Boolean) {
     val vw = tv.width.toFloat()
@@ -233,12 +242,13 @@ fun applyTransform(tv: TextureView, bufW: Int, bufH: Int, rotation: Int, mirror:
     val sideways = rotation == 90 || rotation == 270
     val contentW = if (sideways) bufH.toFloat() else bufW.toFloat()
     val contentH = if (sideways) bufW.toFloat() else bufH.toFloat()
-    val scale = max(vw / contentW, vh / contentH)
-    val cx = vw / 2f
-    val cy = vh / 2f
+    // TextureView stretches the buffer to the view. Scale each axis back to a
+    // uniform fill scale so the picture keeps its shape and still fills the view.
+    val fill = max(vw / contentW, vh / contentH)
+    val sx = fill * contentW / vw
+    val sy = fill * contentH / vh
     val m = Matrix()
-    m.postScale(scale, scale, cx, cy)
-    if (mirror) m.postScale(-1f, 1f, cx, cy)
+    m.setScale(if (mirror) -sx else sx, sy, vw / 2f, vh / 2f)
     tv.setTransform(m)
 }
 

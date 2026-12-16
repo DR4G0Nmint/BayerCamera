@@ -101,6 +101,8 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     }
     var cameraId by remember { mutableStateOf(defaultCam?.id ?: "0") }
     var zoom by remember { mutableStateOf(defaultCam?.zoom ?: 1f) }
+    val currentFront = cameras.firstOrNull { it.id == cameraId }?.front ?: false
+    val visibleCameras = cameras.filter { it.front == currentFront }
     var format by remember { mutableStateOf(CaptureFormat.DNG) }
     var formatMenu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -209,7 +211,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
                 }
                 texture.addOnLayoutChangeListener(layout)
-                val size = c.previewSize()
+                val size = c.previewSize(cameraId)
                 if (size.width > 0) {
                     bufW = size.width
                     bufH = size.height
@@ -423,7 +425,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     .padding(bottom = 18.dp),
                 horizontalArrangement = Arrangement.Center
             ) {
-                cameras.forEach { cam ->
+                visibleCameras.forEach { cam ->
                     val sel = cam.id == cameraId && kotlin.math.abs(cam.zoom - zoom) < 0.01f
                     Box(
                         Modifier
@@ -496,15 +498,20 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
 
                 RoundIconButton(
                     icon = Icons.Flip,
-                    description = "Next camera",
+                    description = "Switch camera",
                     tint = Color.White,
                     size = 58,
                     enabled = !busy,
                     fill = Color(0x33000000),
                     onClick = {
-                        if (cameras.isNotEmpty()) {
-                            val idx = cameras.indexOfFirst { it.id == cameraId && kotlin.math.abs(it.zoom - zoom) < 0.01f }
-                            val next = cameras[(idx + 1) % cameras.size]
+                        val nextFront = !currentFront
+                        val next = if (nextFront) {
+                            cameras.firstOrNull { it.front }
+                        } else {
+                            cameras.firstOrNull { !it.front && it.id == "0" && it.zoom == 1f }
+                                ?: cameras.firstOrNull { !it.front }
+                        }
+                        if (next != null) {
                             if (next.id == cameraId) {
                                 zoom = next.zoom
                                 controller?.updateZoom(next.zoom)
