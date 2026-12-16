@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -14,6 +15,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.provider.MediaStore
@@ -39,6 +41,7 @@ class CameraController(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var surface: Surface? = null
+    private var previewBuilder: CaptureRequest.Builder? = null
     private var closed = false
     private var cameraId = "0"
     private var captureFormat: CaptureFormat = CaptureFormat.JPG
@@ -46,6 +49,33 @@ class CameraController(
     var rotation = 90
     var mirror = false
     var flash = false
+    var zoom = 1f
+
+    private fun applyZoom(req: CaptureRequest.Builder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            req.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        } else {
+            val ch = runCatching { mgr.getCameraCharacteristics(cameraId) }.getOrNull() ?: return
+            val active = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+            val maxZoom = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+            val z = zoom.coerceIn(1f, maxZoom)
+            val w = (active.width() / z).toInt().coerceAtLeast(1)
+            val h = (active.height() / z).toInt().coerceAtLeast(1)
+            val cx = active.centerX()
+            val cy = active.centerY()
+            req.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                Rect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+            )
+        }
+    }
+
+    fun updateZoom(ratio: Float) {
+        zoom = ratio
+        val b = previewBuilder ?: return
+        applyZoom(b)
+        runCatching { session?.setRepeatingRequest(b.build(), null, handler) }
+    }
 
     fun previewSize(): Size = runCatching {
         val ch = mgr.getCameraCharacteristics(cameraId)
@@ -116,6 +146,8 @@ class CameraController(
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
                     req.addTarget(s)
                     req.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    applyZoom(req)
+                    previewBuilder = req
                     cam.createCaptureSession(
                         listOf(s, r.surface),
                         object : CameraCaptureSession.StateCallback() {
@@ -158,6 +190,7 @@ class CameraController(
                 CaptureRequest.FLASH_MODE,
                 if (flash) CaptureRequest.FLASH_MODE_SINGLE else CaptureRequest.FLASH_MODE_OFF
             )
+            applyZoom(req)
             cs.capture(req.build(), null, handler)
         } catch (e: Throwable) {
             onPhoto(null, null, e.message ?: "Capture failed")
@@ -175,6 +208,7 @@ class CameraController(
         reader = null
         runCatching { surface?.release() }
         surface = null
+        previewBuilder = null
         thread.quitSafely()
     }
 }
@@ -225,12 +259,17 @@ fun saveImage(ctx: Context, bytes: ByteArray, format: CaptureFormat): Uri? = run
 
 fun saveJpeg(ctx: Context, bytes: ByteArray): Uri? = saveImage(ctx, bytes, CaptureFormat.JPG)
 
-data class CameraOption(val id: String, val label: String, val front: Boolean)
+data class CameraOption(val id: String, val label: String, val front: Boolean, val zoom: Float = 1f)
 
-private data class LensInfo(val id: String, val front: Boolean, val strength: Float?)
+private data class LensInfo(
+    val id: String,
+    val front: Boolean,
+    val strength: Float?,
+    val maxZoom: Float
+)
 
-private fun formatZoom(zoom: Float, snapHalf: Boolean): String {
-    val v = if (snapHalf) Math.round(zoom * 2f) / 2f else Math.round(zoom * 10f) / 10f
+private fun formatZoom(zoom: Float): String {
+    val v = Math.round(zoom * 2f) / 2f
     return if (Math.abs(v - v.toInt()) < 0.05f) "${v.toInt()}x"
     else String.format(Locale.US, "%.1fx", v)
 }
@@ -245,25 +284,49 @@ fun cameraOptions(ctx: Context): List<CameraOption> = runCatching {
         val strength = if (focal != null && focal > 0f && sensorWidth != null && sensorWidth > 0f) {
             focal / sensorWidth
         } else null
-        LensInfo(id, front, strength)
+        val maxZoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper ?: 1f
+        } else {
+            ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        }
+        LensInfo(id, front, strength, maxZoom)
     }
     val rear = rows.filter { !it.front }
     val frontList = rows.filter { it.front }
     val reference = (rear.firstOrNull { it.id == "0" } ?: rear.firstOrNull())?.strength
-    fun zoom(info: LensInfo): Float? {
+    fun relativeZoom(info: LensInfo): Float? {
         val s = info.strength ?: return null
         val ref = reference ?: return null
         if (ref <= 0f) return null
         return s / ref
     }
-    rear.mapIndexed { i, r ->
-        val z = zoom(r)
-        CameraOption(r.id, if (z != null) formatZoom(z, snapHalf = true) else "Rear ${i + 1}", false)
-    } + frontList.mapIndexed { i, f ->
-        val z = zoom(f)
-        val label = if (z == null || frontList.size == 1) "Front" else "Front ${formatZoom(z, snapHalf = false)}"
-        CameraOption(f.id, label, true)
+    val rearLenses = rear.mapIndexed { i, r ->
+        val z = relativeZoom(r)
+        Triple(r, z, if (z != null) formatZoom(z) else "Rear ${i + 1}")
+    }.sortedBy { it.second ?: 1f }
+    val options = mutableListOf<CameraOption>()
+    rearLenses.forEach { (r, _, label) ->
+        options.add(CameraOption(r.id, label, false, 1f))
     }
+    val main = rearLenses.minByOrNull { Math.abs((it.second ?: 1f) - 1f) }
+    if (main != null) {
+        val lensZooms = rearLenses.mapNotNull { it.second }
+        listOf(2f, 4f).filter { z ->
+            z <= main.first.maxZoom && lensZooms.none { Math.abs(it - z) < 0.15f }
+        }.forEach { z ->
+            options.add(CameraOption(main.first.id, formatZoom(z), false, z))
+        }
+    }
+    val frontOptions = frontList.sortedBy { it.strength ?: Float.MAX_VALUE }.mapIndexed { i, f ->
+        val label = when {
+            frontList.size == 1 -> "Front"
+            i == 0 -> "Front wide"
+            i == 1 -> "Front normal"
+            else -> "Front ${formatZoom(relativeZoom(f) ?: 1f)}"
+        }
+        CameraOption(f.id, label, true, 1f)
+    }
+    options + frontOptions
 }.getOrDefault(listOf(CameraOption("0", "1x", false)))
 
 fun decodeThumb(ctx: Context, uri: Uri): ImageBitmap? = runCatching {

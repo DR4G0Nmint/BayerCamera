@@ -96,7 +96,11 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     }
 
     val cameras = remember { cameraOptions(ctx) }
-    var cameraId by remember { mutableStateOf(cameras.firstOrNull()?.id ?: "0") }
+    val defaultCam = remember(cameras) {
+        cameras.firstOrNull { it.id == "0" && it.zoom == 1f } ?: cameras.firstOrNull()
+    }
+    var cameraId by remember { mutableStateOf(defaultCam?.id ?: "0") }
+    var zoom by remember { mutableStateOf(defaultCam?.zoom ?: 1f) }
     var format by remember { mutableStateOf(CaptureFormat.DNG) }
     var formatMenu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -184,6 +188,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     }
                     if (err != null) status = err
                 }
+                c.zoom = zoom
                 controller = c
                 val listener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -419,15 +424,22 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 horizontalArrangement = Arrangement.Center
             ) {
                 cameras.forEach { cam ->
-                    val sel = cam.id == cameraId
+                    val sel = cam.id == cameraId && kotlin.math.abs(cam.zoom - zoom) < 0.01f
                     Box(
                         Modifier
                             .padding(horizontal = 4.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (sel) OneUi.Blue.copy(alpha = 0.85f) else Color(0x55000000))
                             .clickable(enabled = !busy) {
-                                if (cameraId != cam.id) {
+                                if (cam.id == cameraId) {
+                                    if (kotlin.math.abs(cam.zoom - zoom) > 0.01f) {
+                                        zoom = cam.zoom
+                                        controller?.updateZoom(cam.zoom)
+                                        status = ""
+                                    }
+                                } else {
                                     cameraId = cam.id
+                                    zoom = cam.zoom
                                     status = ""
                                 }
                             }
@@ -490,9 +502,16 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     enabled = !busy,
                     fill = Color(0x33000000),
                     onClick = {
-                        val idx = cameras.indexOfFirst { it.id == cameraId }
                         if (cameras.isNotEmpty()) {
-                            cameraId = cameras[(idx + 1) % cameras.size].id
+                            val idx = cameras.indexOfFirst { it.id == cameraId && kotlin.math.abs(it.zoom - zoom) < 0.01f }
+                            val next = cameras[(idx + 1) % cameras.size]
+                            if (next.id == cameraId) {
+                                zoom = next.zoom
+                                controller?.updateZoom(next.zoom)
+                            } else {
+                                cameraId = next.id
+                                zoom = next.zoom
+                            }
                         }
                         status = ""
                     }
