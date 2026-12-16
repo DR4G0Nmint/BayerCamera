@@ -1,0 +1,16 @@
+# Gradle
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Android
+app/build/
+captures/*.raw
+captures/*.dng
+
+# OS
+.DS_Store

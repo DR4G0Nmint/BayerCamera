@@ -1,0 +1,24 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Camera lens: outer ring, inner ring and centre point. -->
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M54,26a28,28 0 1 0 0.01,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,24a30,30 0 1 0 0.01,0zM54,32a22,22 0 1 1 -0.01,0z" />
+    <path
+        android:fillColor="#33FFFFFF"
+        android:pathData="M54,42a12,12 0 1 0 0.01,0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,46a8,8 0 1 0 0.01,0z" />
+    <!-- Flash dot. -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M77,29a3,3 0 1 0 0.01,0z" />
+</vector>
