@@ -17,7 +17,9 @@ GRBG here. Use the pattern argument if you need to override it.
 The preview is a half-size 2x2 block average with black point, grey-world white
 balance, gamma + S-curve, and saturation boost. It is for checking the frame.
 """
+import re
 import sys
+
 import numpy as np
 from PIL import Image
 
@@ -116,11 +118,34 @@ def to_rgb(data, pattern):
 
 def main():
     if len(sys.argv) < 5:
-        print(__doc__)
-        return 2
-    path, w, h, fourcc = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-    stride = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-    out = sys.argv[6] if len(sys.argv) > 6 else "preview.png"
+        # Try to read width, height, and fourcc from a hook frame file name
+        # such as frame_0_4080x3060_c0_41414270.raw.
+        path = sys.argv[1]
+        m = re.search(r"frame_\d+_(\d+)x(\d+)_c\d+_([0-9a-fA-F]+)\.raw", path)
+        if m:
+            w = int(m.group(1))
+            h = int(m.group(2))
+            hexstr = m.group(3)
+            try:
+                fourcc = bytes.fromhex(hexstr)[::-1].decode("ascii")
+            except Exception:
+                fourcc = "pBAA"
+            stride = 0
+            out = "preview.png"
+            if len(sys.argv) >= 3 and sys.argv[2].isdigit():
+                stride = int(sys.argv[2])
+                if len(sys.argv) >= 4:
+                    out = sys.argv[3]
+            elif len(sys.argv) >= 3:
+                out = sys.argv[2]
+            print(f"parsed from file name: {w}x{h} {fourcc}")
+        else:
+            print(__doc__)
+            return 2
+    else:
+        path, w, h, fourcc = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+        stride = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+        out = sys.argv[6] if len(sys.argv) > 6 else "preview.png"
     data, stride, bits = load(path, w, h, fourcc, stride)
     print(f"loaded {path}: {w}x{h} {fourcc} {bits}-bit stride {stride}")
     print(f"values min {data.min()} max {data.max()} mean {data.mean():.1f}")

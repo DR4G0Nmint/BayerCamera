@@ -44,5 +44,12 @@ block.
 
 - `tools/hook/build.sh` builds `bayer_hook.so`.
 - `tools/build.sh` builds `bayer_cap`.
-- `tools/decode_bayer.py` decodes saved raw frames.
+- `tools/decode_bayer.py` decodes saved raw frames. It can read width,
+  height, and fourcc from a hook frame file name, for example:
+  `python3 tools/decode_bayer.py frame_0_4080x3060_c0_41414270.raw`.
 - `captures/run.py` decodes the sample raw frame.
+
+## Continuous integration
+
+GitHub Actions builds the debug and release APKs on every push and pull
+request. See `.github/workflows/build.yml`.
