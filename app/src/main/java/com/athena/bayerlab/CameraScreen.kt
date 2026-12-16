@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -50,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +62,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -100,6 +104,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     var thumb by remember { mutableStateOf<ImageBitmap?>(null) }
     var lastUri by remember { mutableStateOf<Uri?>(null) }
     var restart by remember { mutableIntStateOf(0) }
+    var previewReady by remember { mutableStateOf(false) }
     var controller by remember { mutableStateOf<CameraController?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -162,12 +167,13 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (hasPermission) {
+        if (hasPermission && cameras.isNotEmpty()) {
             val texture = remember { TextureView(ctx) }
             var bufW by remember { mutableIntStateOf(1920) }
             var bufH by remember { mutableIntStateOf(1080) }
 
             DisposableEffect(cameraId, restart, format) {
+                previewReady = false
                 val outFmt = if (format == CaptureFormat.HEIC) ImageFormat.HEIC else ImageFormat.JPEG
                 val c = CameraController(ctx) { bmp, uri, err ->
                     busy = false
@@ -182,6 +188,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 val listener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                         c.start(texture, cameraId, outFmt)
+                        previewReady = true
                         applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
                     }
 
@@ -205,6 +212,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 }
                 if (texture.isAvailable) {
                     c.start(texture, cameraId, outFmt)
+                    previewReady = true
                     applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
                 }
                 val obs = LifecycleEventObserver { _, event ->
@@ -225,20 +233,42 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
             }
 
             AndroidView(factory = { texture }, modifier = Modifier.fillMaxSize())
-        } else {
+        } else if (!hasPermission) {
             Column(
-                Modifier.fillMaxSize(),
+                Modifier.fillMaxSize().padding(32.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("Camera access is needed", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(14.dp))
+                Icon(Icons.Image, contentDescription = null, tint = OneUi.Sub, modifier = Modifier.size(56.dp))
+                Spacer(Modifier.height(18.dp))
+                Text("Camera access is needed", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "BayerLab needs the camera to show a preview and take photos.",
+                    color = OneUi.Sub,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+                Spacer(Modifier.height(24.dp))
                 Button(
                     onClick = { permLauncher.launch(Manifest.permission.CAMERA) },
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
                 ) {
-                    Text("Allow camera")
+                    Text("Allow camera", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Image, contentDescription = null, tint = OneUi.Sub, modifier = Modifier.size(56.dp))
+                Spacer(Modifier.height(18.dp))
+                Text("No camera found", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Text("This device does not expose a usable camera.", color = OneUi.Sub, fontSize = 14.sp)
             }
         }
 
@@ -274,8 +304,9 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     Modifier
                         .clip(RoundedCornerShape(22.dp))
                         .background(Color(0x55000000))
-                        .clickable { formatMenu = true }
+                        .clickable(enabled = !busy) { formatMenu = true }
                         .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .semantics { contentDescription = "Capture format ${format.label}" }
                 ) {
                     Text(format.label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -284,15 +315,39 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     onDismissRequest = { formatMenu = false },
                     containerColor = OneUi.Card
                 ) {
-                    CaptureFormat.entries.forEach { f ->
+                    Text(
+                        "Raw capture",
+                        color = OneUi.Sub,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp)
+                    )
+                    CaptureFormat.entries.filter { it.needsHook }.forEach { f ->
                         DropdownMenuItem(
-                            text = {
-                                Text(
-                                    f.label,
-                                    color = if (f == format) OneUi.Blue else OneUi.Text,
-                                    fontSize = 14.sp
-                                )
-                            },
+                            text = { Text(f.label, color = if (f == format) OneUi.Blue else OneUi.Text, fontSize = 14.sp) },
+                            trailingIcon = if (f == format) {
+                                { Icon(Icons.Check, contentDescription = null, tint = OneUi.Blue, modifier = Modifier.size(18.dp)) }
+                            } else null,
+                            onClick = {
+                                format = f
+                                formatMenu = false
+                                status = ""
+                            }
+                        )
+                    }
+                    Text(
+                        "Camera capture",
+                        color = OneUi.Sub,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp)
+                    )
+                    CaptureFormat.entries.filter { !it.needsHook }.forEach { f ->
+                        DropdownMenuItem(
+                            text = { Text(f.label, color = if (f == format) OneUi.Blue else OneUi.Text, fontSize = 14.sp) },
+                            trailingIcon = if (f == format) {
+                                { Icon(Icons.Check, contentDescription = null, tint = OneUi.Blue, modifier = Modifier.size(18.dp)) }
+                            } else null,
                             onClick = {
                                 format = f
                                 formatMenu = false
@@ -337,8 +392,14 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                         .background(Color(0xCC1C1C1E))
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Text(status.take(180), color = Color.White, fontSize = 13.sp)
+                    FeedbackText(status.take(180), fontSize = 13.sp)
                 }
+            }
+        }
+
+        if (hasPermission && !previewReady) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
             }
         }
 
@@ -364,13 +425,14 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                             .padding(horizontal = 4.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(if (sel) OneUi.Blue.copy(alpha = 0.85f) else Color(0x55000000))
-                            .clickable {
+                            .clickable(enabled = !busy) {
                                 if (cameraId != cam.id) {
                                     cameraId = cam.id
                                     status = ""
                                 }
                             }
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .semantics { contentDescription = "Camera ${cam.label}" }
                     ) {
                         Text(
                             cam.label,
@@ -391,6 +453,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 Box(
                     Modifier
                         .size(58.dp)
+                        .alpha(if (lastUri != null) 1f else 0.45f)
                         .clip(CircleShape)
                         .border(1.5.dp, Color(0x55FFFFFF), CircleShape)
                         .background(Color(0x33000000))
@@ -424,6 +487,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     description = "Next camera",
                     tint = Color.White,
                     size = 58,
+                    enabled = !busy,
                     fill = Color(0x33000000),
                     onClick = {
                         val idx = cameras.indexOfFirst { it.id == cameraId }
@@ -453,19 +517,25 @@ fun RoundIconButton(
     icon: ImageVector,
     description: String,
     tint: Color,
-    size: Int = 46,
+    size: Int = 48,
     fill: Color = Color(0x55000000),
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
         Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(fill)
-            .clickable { onClick() },
+            .background(if (enabled) fill else fill.copy(alpha = 0.35f))
+            .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size((size * 0.46f).dp))
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (enabled) tint else tint.copy(alpha = 0.45f),
+            modifier = Modifier.size((size * 0.46f).dp)
+        )
     }
 }
 

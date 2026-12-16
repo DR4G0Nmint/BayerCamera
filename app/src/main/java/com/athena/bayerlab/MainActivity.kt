@@ -5,6 +5,11 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -122,29 +127,37 @@ fun BayerLabRoot() {
         }
     }
 
-    when (screen) {
-        "camera" -> CameraScreen(
-            onSettings = { screen = "settings" },
-            flash = flash,
-            onFlash = { flash = it }
-        )
-        "settings" -> SettingsScreen(
-            onBack = { screen = "camera" },
-            onDiagnostics = { screen = "diagnostics" },
-            flash = flash,
-            onFlash = { flash = it }
-        )
-        "diagnostics" -> DiagnosticsScreen(
-            onBack = { screen = "settings" },
-            onRawFile = { screen = "rawfile" },
-            onCamera2Raw = { screen = "camera2raw" }
-        )
-        "rawfile" -> RawFileScreen(onBack = { screen = "diagnostics" })
-        "camera2raw" -> Camera2RawScreen(onBack = { screen = "diagnostics" })
-        else -> CameraScreen(
-            onSettings = { screen = "settings" },
-            flash = flash,
-            onFlash = { flash = it }
-        )
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(120))
+        },
+        label = "screen"
+    ) { target ->
+        when (target) {
+            "camera" -> CameraScreen(
+                onSettings = { screen = "settings" },
+                flash = flash,
+                onFlash = { flash = it }
+            )
+            "settings" -> SettingsScreen(
+                onBack = { screen = "camera" },
+                onDiagnostics = { screen = "diagnostics" },
+                flash = flash,
+                onFlash = { flash = it }
+            )
+            "diagnostics" -> DiagnosticsScreen(
+                onBack = { screen = "settings" },
+                onRawFile = { screen = "rawfile" },
+                onCamera2Raw = { screen = "camera2raw" }
+            )
+            "rawfile" -> RawFileScreen(onBack = { screen = "diagnostics" })
+            "camera2raw" -> Camera2RawScreen(onBack = { screen = "diagnostics" })
+            else -> CameraScreen(
+                onSettings = { screen = "settings" },
+                flash = flash,
+                onFlash = { flash = it }
+            )
+        }
     }
 }

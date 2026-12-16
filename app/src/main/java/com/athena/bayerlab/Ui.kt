@@ -41,7 +41,7 @@ fun PageHeader(title: String, onBack: () -> Unit) {
         ) {
             Icon(Icons.Back, contentDescription = "Back", tint = OneUi.Text, modifier = Modifier.size(22.dp))
         }
-        Spacer(Modifier.size(16.dp))
+        Spacer(Modifier.size(12.dp))
         Text(
             title,
             color = OneUi.Text,
@@ -78,7 +78,7 @@ fun UiRow(
         Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -165,4 +165,24 @@ fun HintText(text: String) {
 @Composable
 fun SubText(text: String) {
     Text(text, color = OneUi.Sub, style = MaterialTheme.typography.bodyMedium)
+}
+
+/** Short feedback text with a color that matches its meaning. */
+@Composable
+fun FeedbackText(text: String, modifier: Modifier = Modifier, fontSize: androidx.compose.ui.unit.TextUnit = 13.sp) {
+    val color = when {
+        text.contains("fail", ignoreCase = true) ||
+            text.contains("denied", ignoreCase = true) ||
+            text.contains("not ready", ignoreCase = true) ||
+            text.contains("no camera", ignoreCase = true) -> Color(0xFFFF453A)
+        text.contains("saved", ignoreCase = true) ||
+            text.contains("captured", ignoreCase = true) ||
+            text.contains("decoded", ignoreCase = true) -> OneUi.Green
+        text.contains("preparing", ignoreCase = true) ||
+            text.contains("working", ignoreCase = true) ||
+            text.contains("scanning", ignoreCase = true) ||
+            text.contains("starting", ignoreCase = true) -> OneUi.Amber
+        else -> OneUi.Sub
+    }
+    Text(text, color = color, fontSize = fontSize, modifier = modifier)
 }

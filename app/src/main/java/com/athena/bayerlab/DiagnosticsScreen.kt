@@ -260,13 +260,13 @@ fun DiagnosticsScreen(onBack: () -> Unit, onRawFile: () -> Unit, onCamera2Raw: (
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.5.dp, color = OneUi.Blue)
                         Spacer(Modifier.width(12.dp))
-                        SubText(hookStatus)
+                        FeedbackText(hookStatus, fontSize = 13.sp)
                     }
                 }
             } else if (hookStatus.isNotBlank()) {
                 item {
                     if (hookStatus.contains('\n') || hookStatus.length > 140) LogCard(hookStatus)
-                    else SubText(hookStatus)
+                    else FeedbackText(hookStatus, fontSize = 13.sp)
                 }
             }
             if (hookSaved.isNotBlank()) item { SubText("Saved: $hookSaved") }
@@ -335,6 +335,9 @@ fun DiagnosticsScreen(onBack: () -> Unit, onRawFile: () -> Unit, onCamera2Raw: (
             }
             if (log.isNotBlank()) {
                 item { LogCard(log) }
+            }
+            if (nodes.isEmpty() && !busy && root == true) {
+                item { SubText("No V4L2 nodes found.") }
             }
             items(nodes) { node -> NodeCard(node) }
             item {
