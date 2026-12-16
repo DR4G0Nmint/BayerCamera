@@ -106,7 +106,6 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     val visibleCameras = cameras.filter { it.front == currentFront }
     var format by remember { mutableStateOf(CaptureFormat.DNG) }
     val currentFormat by rememberUpdatedState(format)
-    val outFmt = if (format == CaptureFormat.HEIC) ImageFormat.HEIC else ImageFormat.JPEG
     var formatMenu by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
@@ -114,7 +113,20 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
     var lastUri by remember { mutableStateOf<Uri?>(null) }
     var restart by remember { mutableIntStateOf(0) }
     var previewReady by remember { mutableStateOf(false) }
-    var controller by remember { mutableStateOf<CameraController?>(null) }
+    val controller = remember {
+        CameraController(ctx) { bmp, uri, err ->
+            busy = false
+            if (bmp != null) thumb = bmp
+            if (uri != null) {
+                lastUri = uri
+                status = "Saved ${currentFormat.label} to Pictures/BayerLab"
+            }
+            if (err != null) status = err
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { controller.close() }
+    }
     val scope = rememberCoroutineScope()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -124,9 +136,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
         if (format.needsHook) {
             busy = true
             status = "Preparing raw capture"
-            val c = controller
-            c?.close()
-            controller = null
+            controller.stop()
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
@@ -146,15 +156,10 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 restart++
             }
         } else {
-            val c = controller
-            if (c == null) {
-                status = "Camera is not ready"
-                return
-            }
             busy = true
             status = ""
-            c.flash = flash
-            c.takePhoto(format)
+            controller.flash = flash
+            controller.takePhoto(format)
         }
     }
 
@@ -181,28 +186,18 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
             var bufW by remember { mutableIntStateOf(1920) }
             var bufH by remember { mutableIntStateOf(1080) }
 
-            DisposableEffect(cameraId, restart, outFmt) {
+            DisposableEffect(cameraId, restart) {
                 previewReady = false
-                val c = CameraController(ctx) { bmp, uri, err ->
-                    busy = false
-                    if (bmp != null) thumb = bmp
-                    if (uri != null) {
-                        lastUri = uri
-                        status = "Saved ${currentFormat.label} to Pictures/BayerLab"
-                    }
-                    if (err != null) status = err
-                }
-                c.zoom = zoom
-                controller = c
+                controller.zoom = zoom
                 val listener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                        c.start(texture, cameraId, outFmt)
+                        controller.start(texture, cameraId)
                         previewReady = true
-                        applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
+                        applyTransform(texture, bufW, bufH, controller.rotation, controller.mirror)
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                        applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
+                        applyTransform(texture, bufW, bufH, controller.rotation, controller.mirror)
                     }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
@@ -210,25 +205,25 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 }
                 texture.surfaceTextureListener = listener
                 val layout = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
+                    applyTransform(texture, bufW, bufH, controller.rotation, controller.mirror)
                 }
                 texture.addOnLayoutChangeListener(layout)
-                val size = c.previewSize(cameraId)
+                val size = controller.previewSize(cameraId)
                 if (size.width > 0) {
                     bufW = size.width
                     bufH = size.height
                     texture.surfaceTexture?.setDefaultBufferSize(size.width, size.height)
                 }
                 if (texture.isAvailable) {
-                    c.start(texture, cameraId, outFmt)
+                    controller.start(texture, cameraId)
                     previewReady = true
-                    applyTransform(texture, bufW, bufH, c.rotation, c.mirror)
+                    applyTransform(texture, bufW, bufH, controller.rotation, controller.mirror)
                 }
                 val obs = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_STOP -> c.close()
+                        Lifecycle.Event.ON_STOP -> controller.stop()
                         Lifecycle.Event.ON_START ->
-                            if (texture.isAvailable) c.start(texture, cameraId, outFmt)
+                            if (texture.isAvailable) controller.start(texture, cameraId)
                         else -> Unit
                     }
                 }
@@ -237,8 +232,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                     lifecycleOwner.lifecycle.removeObserver(obs)
                     texture.removeOnLayoutChangeListener(layout)
                     texture.surfaceTextureListener = null
-                    c.close()
-                    if (controller === c) controller = null
+                    controller.stop()
                 }
             }
 
@@ -374,7 +368,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                 tint = if (flash) OneUi.Amber else Color.White,
                 onClick = {
                     onFlash(!flash)
-                    controller?.flash = !flash
+                    controller.flash = !flash
                 }
             )
             Spacer(Modifier.size(12.dp))
@@ -439,7 +433,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                                 if (cam.id == cameraId) {
                                     if (kotlin.math.abs(cam.zoom - zoom) > 0.01f) {
                                         zoom = cam.zoom
-                                        controller?.updateZoom(cam.zoom)
+                                        controller.updateZoom(cam.zoom)
                                         status = ""
                                     }
                                 } else {
@@ -517,7 +511,7 @@ fun CameraScreen(onSettings: () -> Unit, flash: Boolean, onFlash: (Boolean) -> U
                         if (next != null) {
                             if (next.id == cameraId) {
                                 zoom = next.zoom
-                                controller?.updateZoom(next.zoom)
+                                controller.updateZoom(next.zoom)
                             } else {
                                 cameraId = next.id
                                 zoom = next.zoom

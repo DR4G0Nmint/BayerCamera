@@ -25,6 +25,8 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.heifwriter.HeifWriter
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,6 +48,8 @@ class CameraController(
     private var previewBuilder: CaptureRequest.Builder? = null
     private var closed = false
     private var opening = false
+    private var deviceClosing = false
+    private var pendingOpen: (() -> Unit)? = null
     private var openToken = 0
     private var openAttempts = 0
     private var cameraId = "0"
@@ -103,25 +107,69 @@ class CameraController(
             ?: Size(1280, 720)
     }.getOrDefault(Size(1280, 720))
 
-    fun start(tv: TextureView, id: String, outputFormat: Int = ImageFormat.JPEG) {
-        if (closed || device != null || opening) return
+    fun start(tv: TextureView, id: String) {
+        if (closed) return
+        pendingOpen = { openNow(tv, id) }
+        if (opening || device != null) {
+            closeCurrent()
+        } else if (!deviceClosing) {
+            drainPending()
+        }
+    }
+
+    fun stop() {
+        pendingOpen = null
+        closeCurrent()
+    }
+
+    private fun drainPending() {
+        if (closed || opening || device != null || deviceClosing) return
+        val p = pendingOpen ?: return
+        pendingOpen = null
+        p()
+    }
+
+    private fun closeCurrent() {
+        runCatching { session?.close() }
+        session = null
+        runCatching { reader?.close() }
+        reader = null
+        runCatching { surface?.release() }
+        surface = null
+        previewBuilder = null
+        val d = device
+        if (d != null) {
+            device = null
+            deviceClosing = true
+            runCatching { d.close() }
+        }
+        if (opening) openToken++
+    }
+
+    private fun openNow(tv: TextureView, id: String) {
         opening = true
         openAttempts = 0
         val token = ++openToken
+        val ch = runCatching { mgr.getCameraCharacteristics(id) }.getOrNull() ?: run {
+            opening = false
+            return
+        }
         cameraId = id
-        val ch = mgr.getCameraCharacteristics(id)
         rotation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         mirror = ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         // The app is portrait only, so the display adds no rotation.
         jpegRotation = if (mirror) (360 - rotation) % 360 else rotation % 360
-        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
-        val prev = previewSize()
-        val outSizes = map.getOutputSizes(outputFormat) ?: map.getOutputSizes(ImageFormat.JPEG)
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: run {
+            opening = false
+            return
+        }
+        val prev = previewSize(id)
+        val outSizes = map.getOutputSizes(ImageFormat.JPEG)
         val jpeg = outSizes?.maxByOrNull { it.width.toLong() * it.height } ?: prev
         tv.surfaceTexture?.setDefaultBufferSize(prev.width, prev.height)
         val s = Surface(tv.surfaceTexture)
         surface = s
-        val r = ImageReader.newInstance(jpeg.width, jpeg.height, outputFormat, 2)
+        val r = ImageReader.newInstance(jpeg.width, jpeg.height, ImageFormat.JPEG, 2)
         reader = r
         r.setOnImageAvailableListener({ ir ->
             val img = runCatching { ir.acquireNextImage() }.getOrNull()
@@ -141,6 +189,11 @@ class CameraController(
                         bitmap.compress(Bitmap.CompressFormat.PNG, 100, bos)
                         bos.toByteArray()
                     }
+                    CaptureFormat.HEIC -> {
+                        val src = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+                        val bitmap = ImageDecoder.decodeBitmap(src)
+                        encodeHeic(ctx, bitmap)
+                    }
                     else -> bytes
                 }
                 uri = saveImage(ctx, outBytes, captureFormat)
@@ -157,10 +210,10 @@ class CameraController(
         lateinit var attempt: () -> Unit
         val cb = object : CameraDevice.StateCallback() {
             override fun onOpened(cam: CameraDevice) {
-                if (closed || token != openToken) {
-                    cam.close()
+                if (closed || token != openToken || pendingOpen != null) {
                     opening = false
-                    if (closed) thread.quitSafely()
+                    deviceClosing = true
+                    cam.close()
                     return
                 }
                 opening = false
@@ -176,7 +229,7 @@ class CameraController(
                         listOf(s, r.surface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(cs: CameraCaptureSession) {
-                                if (closed) return
+                                if (closed || token != openToken) return
                                 session = cs
                                 runCatching { cs.setRepeatingRequest(req.build(), null, handler) }
                             }
@@ -189,23 +242,33 @@ class CameraController(
                 }
             }
 
-            override fun onDisconnected(cam: CameraDevice) = close()
+            override fun onDisconnected(cam: CameraDevice) {
+                opening = false
+                device = null
+                deviceClosing = true
+                cam.close()
+            }
+
             override fun onError(cam: CameraDevice, error: Int) {
                 cam.close()
+                opening = false
                 if (closed || token != openToken) {
-                    opening = false
-                    if (closed) thread.quitSafely()
+                    if (closed) thread.quitSafely() else mainHandler.post { drainPending() }
                     return
                 }
-                if (openAttempts < 3) {
+                if (openAttempts < 5) {
                     openAttempts++
                     handler.postDelayed(
-                        { if (!closed && device == null && token == openToken) attempt() },
-                        300L
+                        { if (!closed && device == null && !deviceClosing && token == openToken) attempt() },
+                        250L
                     )
-                } else {
-                    opening = false
                 }
+            }
+
+            override fun onClosed(cam: CameraDevice) {
+                deviceClosing = false
+                opening = false
+                if (closed) thread.quitSafely() else mainHandler.post { drainPending() }
             }
         }
         attempt = {
@@ -215,11 +278,11 @@ class CameraController(
             } else {
                 val result = runCatching { mgr.openCamera(id, cb, handler) }
                 if (result.isFailure) {
-                    if (openAttempts < 3) {
+                    if (openAttempts < 5) {
                         openAttempts++
                         handler.postDelayed(
-                            { if (!closed && device == null && token == openToken) attempt() },
-                            300L
+                            { if (!closed && device == null && !deviceClosing && token == openToken) attempt() },
+                            250L
                         )
                     } else {
                         opening = false
@@ -259,17 +322,10 @@ class CameraController(
     fun close() {
         if (closed) return
         closed = true
+        pendingOpen = null
         openToken++
-        runCatching { session?.close() }
-        session = null
-        runCatching { device?.close() }
-        device = null
-        runCatching { reader?.close() }
-        reader = null
-        runCatching { surface?.release() }
-        surface = null
-        previewBuilder = null
-        if (!opening) thread.quitSafely()
+        closeCurrent()
+        if (!opening && !deviceClosing) thread.quitSafely()
     }
 }
 
@@ -319,6 +375,24 @@ fun saveImage(ctx: Context, bytes: ByteArray, format: CaptureFormat): Uri? = run
 }.getOrNull()
 
 fun saveJpeg(ctx: Context, bytes: ByteArray): Uri? = saveImage(ctx, bytes, CaptureFormat.JPG)
+
+private fun encodeHeic(ctx: Context, bitmap: Bitmap): ByteArray {
+    val file = File(ctx.cacheDir, "capture_${System.nanoTime()}.heic")
+    try {
+        val writer = HeifWriter.Builder(
+            file.absolutePath,
+            bitmap.width,
+            bitmap.height,
+            HeifWriter.INPUT_MODE_BITMAP
+        ).setQuality(95).build()
+        writer.start()
+        writer.addBitmap(bitmap)
+        writer.stop(5000)
+        return file.readBytes()
+    } finally {
+        file.delete()
+    }
+}
 
 data class CameraOption(val id: String, val label: String, val front: Boolean, val zoom: Float = 1f)
 
