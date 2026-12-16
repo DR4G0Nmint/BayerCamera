@@ -9,6 +9,7 @@ local.properties
 
 # Android
 app/build/
+dist/
 captures/*.raw
 captures/*.dng
 
