@@ -15,16 +15,16 @@ android {
         versionName = "1.0"
     }
 
+    // Release signing comes from environment variables so secrets never live in
+    // the repo. With no keystore set, the release APK stays unsigned.
+    val keystorePath = System.getenv("BAYERLAB_KEYSTORE")?.takeIf { it.isNotBlank() }
     signingConfigs {
-        // Release signing is driven by environment variables so secrets never
-        // have to live in the repository. When the variables are absent the
-        // release build stays unsigned.
-        if (!System.getenv("BAYERLAB_KEYSTORE").isNullOrBlank()) {
+        if (keystorePath != null) {
             create("release") {
-                storeFile = file(System.getenv("BAYERLAB_KEYSTORE")!!)
-                storePassword = System.getenv("BAYERLAB_STORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("BAYERLAB_KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("BAYERLAB_KEY_PASSWORD") ?: ""
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("BAYERLAB_STORE_PASSWORD").orEmpty()
+                keyAlias = System.getenv("BAYERLAB_KEY_ALIAS").orEmpty()
+                keyPassword = System.getenv("BAYERLAB_KEY_PASSWORD").orEmpty()
             }
         }
     }

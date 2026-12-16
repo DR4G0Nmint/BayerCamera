@@ -29,18 +29,24 @@ jobs:
         run: ./gradlew :app:assembleDebug
 
       - name: Decode release keystore
+        if: ${{ secrets.BAYERLAB_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.BAYERLAB_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.BAYERLAB_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BAYERLAB_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BAYERLAB_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
-            {
-              echo "BAYERLAB_KEYSTORE=${RUNNER_TEMP}/release.keystore"
-              echo "BAYERLAB_STORE_PASSWORD=${{ secrets.BAYERLAB_STORE_PASSWORD }}"
-              echo "BAYERLAB_KEY_ALIAS=${{ secrets.BAYERLAB_KEY_ALIAS }}"
-              echo "BAYERLAB_KEY_PASSWORD=${{ secrets.BAYERLAB_KEY_PASSWORD }}"
-            } >> "$GITHUB_ENV"
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Missing BAYERLAB_STORE_PASSWORD, BAYERLAB_KEY_ALIAS, or BAYERLAB_KEY_PASSWORD."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+          {
+            echo "BAYERLAB_KEYSTORE=${RUNNER_TEMP}/release.keystore"
+            echo "BAYERLAB_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "BAYERLAB_KEY_ALIAS=$KEY_ALIAS"
+            echo "BAYERLAB_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Build release APK
         run: ./gradlew :app:assembleRelease
