@@ -33,6 +33,26 @@ gradle :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+## Release signing
+
+Release signing reads these environment variables. When they are unset the
+release APK is unsigned.
+
+- `BAYERLAB_KEYSTORE`: path to the keystore file.
+- `BAYERLAB_STORE_PASSWORD`: keystore password.
+- `BAYERLAB_KEY_ALIAS`: key alias.
+- `BAYERLAB_KEY_PASSWORD`: key password.
+
+Example:
+
+```sh
+BAYERLAB_KEYSTORE=/path/to/release.keystore \
+BAYERLAB_STORE_PASSWORD=... \
+BAYERLAB_KEY_ALIAS=... \
+BAYERLAB_KEY_PASSWORD=... \
+./gradlew :app:assembleRelease
+```
+
 ## Raw capture safety
 
 Raw capture stops `sec-camera-provider`, bind-mounts the hook, captures one
