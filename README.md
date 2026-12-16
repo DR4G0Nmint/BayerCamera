@@ -43,6 +43,11 @@ release APK is unsigned.
 - `BAYERLAB_KEY_ALIAS`: key alias.
 - `BAYERLAB_KEY_PASSWORD`: key password.
 
+For GitHub Actions, store the keystore as a base64 secret named
+`BAYERLAB_KEYSTORE_BASE64`, plus `BAYERLAB_STORE_PASSWORD`,
+`BAYERLAB_KEY_ALIAS`, and `BAYERLAB_KEY_PASSWORD`. The workflow decodes the
+keystore into the runner temp directory and exports the path.
+
 Example:
 
 ```sh
