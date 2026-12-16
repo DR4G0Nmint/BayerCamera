@@ -28,6 +28,20 @@ jobs:
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BAYERLAB_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            {
+              echo "BAYERLAB_KEYSTORE=${RUNNER_TEMP}/release.keystore"
+              echo "BAYERLAB_STORE_PASSWORD=${{ secrets.BAYERLAB_STORE_PASSWORD }}"
+              echo "BAYERLAB_KEY_ALIAS=${{ secrets.BAYERLAB_KEY_ALIAS }}"
+              echo "BAYERLAB_KEY_PASSWORD=${{ secrets.BAYERLAB_KEY_PASSWORD }}"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build release APK
         run: ./gradlew :app:assembleRelease
 
