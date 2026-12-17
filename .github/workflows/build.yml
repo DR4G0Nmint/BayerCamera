@@ -98,10 +98,9 @@ jobs:
           fi
           mkdir -p release-assets
           cp app/build/outputs/apk/debug/app-debug.apk release-assets/BayerLab-debug.apk
+          # Only add the release APK when it was signed. Never publish an unsigned APK.
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk release-assets/BayerLab-release.apk
-          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk release-assets/BayerLab-release-unsigned.apk
           fi
           gh release create "$TAG" release-assets/*.apk \
             --target "$GITHUB_SHA" \
