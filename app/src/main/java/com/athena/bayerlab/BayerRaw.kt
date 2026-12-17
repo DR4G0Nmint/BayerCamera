@@ -5,6 +5,20 @@ import java.io.File
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/** Camera metadata that tells a DNG viewer how to balance and colour the raw frame. */
+data class CaptureMeta(
+    val colorMatrix1: FloatArray? = null,
+    val colorMatrix2: FloatArray? = null,
+    val forwardMatrix1: FloatArray? = null,
+    val forwardMatrix2: FloatArray? = null,
+    val calibrationIlluminant1: Int = 21,
+    val calibrationIlluminant2: Int? = null,
+    val asShotNeutral: FloatArray? = null,
+    val blackLevelPattern: IntArray? = null,
+    val whiteLevel: Int? = null
+)
 
 /**
  * Decodes a raw Bayer buffer into a small preview bitmap and frame stats.
@@ -105,7 +119,8 @@ object BayerRaw {
         height: Int,
         fourcc: String,
         stride: Int,
-        patternOverride: String? = null
+        patternOverride: String? = null,
+        meta: CaptureMeta? = null
     ): Info {
         val bytes = file.readBytes()
         val bits = bitsOf(fourcc)
@@ -171,17 +186,30 @@ object BayerRaw {
             y += 2 * step
         }
 
-        // Grey-world white balance, then black point, white clip, gamma blended
-        // with a gentle S-curve, and a saturation boost.
+        // Use the camera's own white balance when it is available. Fall back to
+        // grey-world only when the HAL gives no neutral colour point.
         fun meanOf(a: FloatArray) = if (a.isEmpty()) 1f else a.sum() / a.size
-        val mr = max(1f, meanOf(r))
-        val mg = max(1f, meanOf(g))
-        val mb = max(1f, meanOf(b))
         val maxVal = ((1 shl bits) - 1).toFloat()
-        for (i in r.indices) {
-            r[i] = (r[i] * (mg / mr)).coerceIn(0f, maxVal)
-            g[i] = g[i].coerceIn(0f, maxVal)
-            b[i] = (b[i] * (mg / mb)).coerceIn(0f, maxVal)
+        val asn = meta?.asShotNeutral?.takeIf { a ->
+            a.size == 3 && a.all { it > 0.001f && it.isFinite() }
+        }
+        if (asn != null) {
+            val wr = asn[1] / asn[0]
+            val wb = asn[1] / asn[2]
+            for (i in r.indices) {
+                r[i] = (r[i] * wr).coerceIn(0f, maxVal)
+                g[i] = g[i].coerceIn(0f, maxVal)
+                b[i] = (b[i] * wb).coerceIn(0f, maxVal)
+            }
+        } else {
+            val mr = max(1f, meanOf(r))
+            val mg = max(1f, meanOf(g))
+            val mb = max(1f, meanOf(b))
+            for (i in r.indices) {
+                r[i] = (r[i] * (mg / mr)).coerceIn(0f, maxVal)
+                g[i] = g[i].coerceIn(0f, maxVal)
+                b[i] = (b[i] * (mg / mb)).coerceIn(0f, maxVal)
+            }
         }
         val all = FloatArray(r.size + g.size + b.size)
         r.copyInto(all, 0)
@@ -235,7 +263,8 @@ object BayerRaw {
         height: Int,
         fourcc: String,
         stride: Int,
-        patternOverride: String? = null
+        patternOverride: String? = null,
+        meta: CaptureMeta? = null
     ) {
         val bytes = src.readBytes()
         val bits = bitsOf(fourcc)
@@ -260,16 +289,25 @@ object BayerRaw {
             ((v shr 16) and 0xff).toByte(), ((v shr 24) and 0xff).toByte()
         )
         fun ascii(s: String) = (s + "\u0000").toByteArray(Charsets.US_ASCII)
-        fun rationals(pairs: List<Pair<Int, Int>>): ByteArray {
-            val out = ByteArray(pairs.size * 8)
+        fun rationals(values: FloatArray): ByteArray {
+            val out = ByteArray(values.size * 8)
+            val den = 1_000_000
             var p = 0
-            for ((a, b) in pairs) {
-                le32(a).copyInto(out, p); le32(b).copyInto(out, p + 4); p += 8
+            for (v in values) {
+                val num = (v * den).roundToInt()
+                le32(num).copyInto(out, p); le32(den).copyInto(out, p + 4); p += 8
             }
             return out
         }
 
-        val identity = listOf(1 to 1, 0 to 1, 0 to 1, 0 to 1, 1 to 1, 0 to 1, 0 to 1, 0 to 1, 1 to 1)
+        val identity = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        val cm1 = meta?.colorMatrix1?.takeIf { it.size == 9 && it.all { v -> v.isFinite() } } ?: identity
+        val cm2 = meta?.colorMatrix2?.takeIf { it.size == 9 && it.all { v -> v.isFinite() } }
+        val asn = meta?.asShotNeutral?.takeIf { a ->
+            a.size == 3 && a.all { v -> v > 0.001f && v.isFinite() }
+        } ?: floatArrayOf(1f, 1f, 1f)
+        val black = meta?.blackLevelPattern?.takeIf { it.size == 4 } ?: intArrayOf(64, 64, 64, 64)
+        val white = meta?.whiteLevel?.takeIf { it > 0 } ?: ((1 shl bits) - 1)
         val entries = mutableListOf(
             Entry(254, 4, 1, le32(0)),                 // NewSubfileType
             Entry(256, 4, 1, le32(width)),              // ImageWidth
@@ -290,14 +328,24 @@ object BayerRaw {
             Entry(50706, 1, 4, byteArrayOf(1, 4, 0, 0)), // DNGVersion
             Entry(50707, 1, 4, byteArrayOf(1, 1, 0, 0)), // DNGBackwardVersion
             Entry(50708, 2, 13, ascii("BayerLab A26")),  // UniqueCameraModel
-            Entry(50714, 3, 1, le16(64)),               // BlackLevel
-            Entry(50717, 3, 1, le16(1023)),             // WhiteLevel
+            Entry(50713, 3, 2, le16(2) + le16(2)),      // BlackLevelRepeatDim
+            Entry(50714, 3, 4, le16(black[0]) + le16(black[1]) + le16(black[2]) + le16(black[3])), // BlackLevel
+            Entry(50717, 3, 1, le16(white)),            // WhiteLevel
             Entry(50719, 4, 2, le32(0) + le32(0)),      // DefaultCropOrigin
             Entry(50720, 4, 2, le32(width) + le32(height)), // DefaultCropSize
-            Entry(50721, 10, 9, rationals(identity)),   // ColorMatrix1
-            Entry(50728, 5, 3, rationals(listOf(1 to 1, 1 to 1, 1 to 1))), // AsShotNeutral
-            Entry(50778, 3, 1, le16(21))                // CalibrationIlluminant1: D65
-        ).sortedBy { it.tag }
+            Entry(50721, 10, 9, rationals(cm1)),        // ColorMatrix1
+            Entry(50728, 5, 3, rationals(asn)),         // AsShotNeutral
+            Entry(50778, 3, 1, le16(meta?.calibrationIlluminant1 ?: 21)) // CalibrationIlluminant1
+        )
+        if (cm2 != null) entries.add(Entry(50722, 10, 9, rationals(cm2))) // ColorMatrix2
+        meta?.forwardMatrix1?.takeIf { it.size == 9 && it.all { v -> v.isFinite() } }
+            ?.let { entries.add(Entry(50733, 10, 9, rationals(it))) }     // ForwardMatrix1
+        meta?.forwardMatrix2?.takeIf { it.size == 9 && it.all { v -> v.isFinite() } }
+            ?.let { entries.add(Entry(50734, 10, 9, rationals(it))) }     // ForwardMatrix2
+        if (cm2 != null && meta?.calibrationIlluminant2 != null) {
+            entries.add(Entry(50779, 3, 1, le16(meta.calibrationIlluminant2))) // CalibrationIlluminant2
+        }
+        entries.sortBy { it.tag }
 
         val ifdSize = 2 + 12 * entries.size + 4
         var cursor = 8 + ifdSize
@@ -341,20 +389,30 @@ object BayerRaw {
             val row = ByteArray(width * 2)
             for (y in 0 until height) {
                 val rowBase = y * rowBytes
-                for (x in 0 until width) {
-                    val v: Int = if (packed) {
-                        val bit = x.toLong() * bits
-                        val bp = rowBase + (bit / 8).toInt()
-                        val sh = (bit % 8).toInt()
-                        var w = 0L
-                        for (k in 0 until 5) {
-                            val i = bp + k
-                            if (i < bytes.size) w = w or ((bytes[i].toLong() and 0xff) shl (8 * k))
+                if (packed) {
+                    var bp = rowBase
+                    var acc = 0L
+                    var accBits = 0
+                    val maskL = mask.toLong()
+                    for (x in 0 until width) {
+                        while (accBits < bits) {
+                            val b = if (bp < bytes.size) bytes[bp].toLong() and 0xff else 0L
+                            acc = acc or (b shl accBits)
+                            accBits += 8
+                            bp++
                         }
-                        ((w ushr sh) and mask.toLong()).toInt()
-                    } else valueAt(bytes, rowBytes, bits, packed, x, y)
-                    row[x * 2] = (v and 0xff).toByte()
-                    row[x * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                        val v = (acc and maskL).toInt()
+                        acc = acc ushr bits
+                        accBits -= bits
+                        row[x * 2] = (v and 0xff).toByte()
+                        row[x * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
+                } else {
+                    for (x in 0 until width) {
+                        val v = valueAt(bytes, rowBytes, bits, false, x, y)
+                        row[x * 2] = (v and 0xff).toByte()
+                        row[x * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
                 }
                 out.write(row)
             }
@@ -370,12 +428,34 @@ object BayerRaw {
         dst.outputStream().buffered().use { out ->
             out.write("P5\n$width $height\n65535\n".toByteArray())
             val row = ByteArray(width * 2)
+            val mask = (1 shl bits) - 1
             for (y in 0 until height) {
-                for (x in 0 until width) {
-                    var v = valueAt(bytes, rowBytes, bits, packed, x, y)
-                    if (bits == 8) v *= 257
-                    row[x * 2] = (v shr 8).toByte()
-                    row[x * 2 + 1] = (v and 0xff).toByte()
+                val rowBase = y * rowBytes
+                if (packed) {
+                    var bp = rowBase
+                    var acc = 0L
+                    var accBits = 0
+                    val maskL = mask.toLong()
+                    for (x in 0 until width) {
+                        while (accBits < bits) {
+                            val b = if (bp < bytes.size) bytes[bp].toLong() and 0xff else 0L
+                            acc = acc or (b shl accBits)
+                            accBits += 8
+                            bp++
+                        }
+                        val v = ((acc and maskL).toInt()) shl (if (bits == 8) 8 else 0)
+                        acc = acc ushr bits
+                        accBits -= bits
+                        row[x * 2] = (v shr 8).toByte()
+                        row[x * 2 + 1] = (v and 0xff).toByte()
+                    }
+                } else {
+                    for (x in 0 until width) {
+                        var v = valueAt(bytes, rowBytes, bits, false, x, y)
+                        if (bits == 8) v *= 257
+                        row[x * 2] = (v shr 8).toByte()
+                        row[x * 2 + 1] = (v and 0xff).toByte()
+                    }
                 }
                 out.write(row)
             }

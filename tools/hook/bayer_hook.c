@@ -200,10 +200,16 @@ int hook_dequeue(void *self, void **out, unsigned int *flags) {
     if (dumped < 4 && w >= 1000 && h >= 1000 && bsz >= 1000000 &&
         img_writeToFile) {
         if (img_sync) img_sync(img);
-        char path[320];
+        char path[320], tmp[352];
         snprintf(path, sizeof(path), "%s/frame_%d_%dx%d_c%d_%08x.raw",
                  outdir, dumped, w, h, comp, fmt);
-        int r = img_writeToFile(img, path);
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        int r = img_writeToFile(img, tmp);
+        if (r) {
+            rename(tmp, path);
+        } else {
+            unlink(tmp);
+        }
         snprintf(line, sizeof(line), "dump: %s -> %d\n", path, r);
         log_line(line);
         dumped++;
