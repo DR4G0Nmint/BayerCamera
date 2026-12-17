@@ -32,13 +32,16 @@ jobs:
         run: ./gradlew :app:assembleDebug
 
       - name: Decode release keystore
-        if: ${{ secrets.BAYERLAB_KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.BAYERLAB_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.BAYERLAB_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.BAYERLAB_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.BAYERLAB_KEY_PASSWORD }}
         run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No keystore secret set; the release APK will be unsigned."
+            exit 0
+          fi
           if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "Missing BAYERLAB_STORE_PASSWORD, BAYERLAB_KEY_ALIAS, or BAYERLAB_KEY_PASSWORD."
             exit 1
@@ -66,7 +69,7 @@ jobs:
       - name: Publish GitHub release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           VERSION=$(grep -m1 'versionName =' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
